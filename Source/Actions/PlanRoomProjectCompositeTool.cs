@@ -91,17 +91,23 @@ namespace RimMind.Actions.Actions
                         RimMindErrors.Internal("No active map available for micro-room project planning.") with { TraceId = effectiveArgs.TraceId }));
                 }
 
-                // 1. Resolve Builder Colonist (standing, mentally stable, capable of Construction)
+                // 1. Resolve Builder Colonist (standing, mentally stable, capable of Construction). A requested builder
+                // who is 3+ Construction levels worse than the best available one is replaced: weak builders botch
+                // repeatedly and waste materials.
+                static int ConstructionLevel(Pawn p) => p.skills?.GetSkill(SkillDefOf.Construction)?.Level ?? 0;
+                Pawn? bestBuilder = RimMindPawnLookup.GetSpawnedColonistsSafe(map)
+                    .Where(p => RimMindPawnLookup.IsActiveSpawnedColonist(p)
+                             && !p.Downed
+                             && !p.InMentalState
+                             && !p.WorkTypeIsDisabled(WorkTypeDefOf.Construction))
+                    .OrderByDescending(ConstructionLevel)
+                    .FirstOrDefault();
                 Pawn? builderPawn = actorResolution.Pawn;
-                if (builderPawn == null)
+                if (builderPawn == null
+                    || builderPawn.WorkTypeIsDisabled(WorkTypeDefOf.Construction)
+                    || (bestBuilder != null && ConstructionLevel(bestBuilder) - ConstructionLevel(builderPawn) >= 3))
                 {
-                    builderPawn = RimMindPawnLookup.GetSpawnedColonistsSafe(map)
-                        .Where(p => RimMindPawnLookup.IsActiveSpawnedColonist(p)
-                                 && !p.Downed
-                                 && !p.InMentalState
-                                 && !p.WorkTypeIsDisabled(WorkTypeDefOf.Construction))
-                        .OrderByDescending(p => p.skills?.GetSkill(SkillDefOf.Construction)?.Level ?? 0)
-                        .FirstOrDefault();
+                    builderPawn = bestBuilder ?? builderPawn;
                 }
 
                 // 2. Resolve Room Type & Autonomy Permission Guard
