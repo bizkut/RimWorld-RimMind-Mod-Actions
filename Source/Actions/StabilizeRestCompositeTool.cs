@@ -67,22 +67,25 @@ namespace RimMind.Actions.Actions
             }
 
             var undraftArgs = BuildArgumentsJson(("pawn_id", pawnId), ("action", "undraft"));
-            var restArgs = BuildArgumentsJson(("pawn_id", pawnId), ("action", "force_rest"));
-
             var undraft = await ExecuteAtomicAsync("pawn.draft.toggle", undraftArgs, args, ct);
             ct.ThrowIfCancellationRequested();
-            var rest = await ExecuteAtomicAsync("pawn.job.set", restArgs, args, ct);
+
+            // A hungry colonist (< 30% food) eats instead of resting: rest only delays eating.
+            float? food = FoodLevel(pawnId);
+            bool hungry = food.HasValue && food.Value < HungryFood;
+            var stepArgs = BuildArgumentsJson(("pawn_id", pawnId), ("action", hungry ? "eat_food" : "force_rest"));
+            var step = await ExecuteAtomicAsync("pawn.job.set", stepArgs, args, ct);
 
             // "Undraft pawn if possible" — undraft is best-effort: its failure does NOT fail
-            // the composite. rest is the authoritative step; IsError follows rest.
-            var summary = BuildStepSummary(("undraft", undraft), ("forceRest", rest));
+            // the composite. The rest (or eat) step is authoritative; IsError follows it.
+            var summary = BuildStepSummary(("undraft", undraft), (hungry ? "eat" : "forceRest", step));
 
             return Result<ToolResult, RimMindError>.Ok(new ToolResult
             {
                 ToolCallId = args.ToolCallId,
                 ToolName = Id,
-                Content = summary,
-                IsError = rest.IsError
+                Content = WithNote(summary, hungry ? $"rest refused: food is {food!.Value:P0}, eating first" : null),
+                IsError = step.IsError
             });
         }
     }

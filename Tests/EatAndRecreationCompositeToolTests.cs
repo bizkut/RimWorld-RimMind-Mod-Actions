@@ -8,6 +8,7 @@ using RimMind.Application.Common.Models.Tools;
 using RimMind.Domain.ValueObjects;
 using RimMind.Presentation.Api;
 using Xunit;
+using CompositeToolCallBase = RimMind.Actions.Actions.CompositeToolCallBase;
 
 namespace RimMind.Actions.Tests
 {
@@ -23,6 +24,57 @@ namespace RimMind.Actions.Tests
         public void Dispose()
         {
             RimMindAPI.Tools = _originalTools!;
+            CompositeToolCallBase.TestFoodLevel = null;
+        }
+
+        [Fact]
+        public async Task ExecuteAsync_RestRequestedWhileHungry_EatsInsteadAndSaysWhy()
+        {
+            var registry = new FakeToolRegistry();
+            var job = new RecordingHandler("pawn.job.set", ToolResult.Ok("ok"));
+            registry.Register(job);
+            RimMindAPI.Tools = registry;
+            CompositeToolCallBase.TestFoodLevel = _ => 0.10f;
+
+            var result = await new EatAndRecreationCompositeTool().ExecuteAsync(
+                new ToolCallArgs
+                {
+                    ToolCallId = "parent-eat-hungry",
+                    ToolName = "actions.eat_and_recreation",
+                    ArgumentsJson = "{\"pawn_id\":100,\"mode\":\"rest\"}"
+                },
+                CancellationToken.None);
+
+            Assert.True(result.IsOk);
+            Assert.Equal("eat_food", JObject.Parse(job.ReceivedArgs!.ArgumentsJson)["action"]?.Value<string>());
+            var content = JObject.Parse(result.Value.Content);
+            Assert.Contains("rest refused", content["note"]?.Value<string>());
+            Assert.Null(content["rechargeRest"]);
+        }
+
+        [Fact]
+        public async Task ExecuteAsync_EatFails_ReportsFailureInsteadOfResting()
+        {
+            var registry = new FakeToolRegistry();
+            var job = new RecordingHandler("pawn.job.set", ToolResult.Fail("eat_food: no available food found"));
+            registry.Register(job);
+            RimMindAPI.Tools = registry;
+            CompositeToolCallBase.TestFoodLevel = _ => 0.05f;
+
+            var result = await new EatAndRecreationCompositeTool().ExecuteAsync(
+                new ToolCallArgs
+                {
+                    ToolCallId = "parent-eat-fail",
+                    ToolName = "actions.eat_and_recreation",
+                    ArgumentsJson = "{\"pawn_id\":100}"
+                },
+                CancellationToken.None);
+
+            Assert.True(result.IsOk);
+            Assert.True(result.Value.IsError);
+            var content = JObject.Parse(result.Value.Content);
+            Assert.False((bool)content["eat"]!["ok"]!);
+            Assert.Null(content["rechargeRest"]);
         }
 
         [Fact]

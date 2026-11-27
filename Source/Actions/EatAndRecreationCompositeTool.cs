@@ -78,50 +78,53 @@ namespace RimMind.Actions.Actions
             var cancelJob = await ExecuteAtomicAsync("pawn.job.set", cancelArgs, args, ct);
             ct.ThrowIfCancellationRequested();
 
-            // 2. Decide eat vs rest from explicit schema parameter `mode` (or live colonist hunger in `auto` mode)
+            // 2. Decide eat vs rest from explicit `mode` (or live hunger in `auto` mode). A hungry colonist (< 30%
+            // food) is never sent to rest: rest only delays eating, which is how colonists starved with food stored.
             TryGetArgument<string>(argsRoot, "mode", out var modeRaw);
             string mode = string.IsNullOrWhiteSpace(modeRaw) ? "auto" : modeRaw!.Trim().ToLowerInvariant();
-            bool wantsFood = mode == "eat";
-#if !RIMMIND_ACTIONS_TESTS
-            if (mode == "auto")
-            {
-                var targetPawn = RimMind.Presentation.Api.RimMindPawnLookup.FindPawnByNumber(pawnId);
-                if (targetPawn?.needs?.food != null && targetPawn.needs.food.CurLevelPercentage < 0.80f)
-                {
-                    wantsFood = true;
-                }
-            }
-#endif
+            float? food = FoodLevel(pawnId);
+            bool hungry = food.HasValue && food.Value < HungryFood;
+            bool wantsFood = mode == "eat" || hungry || (mode == "auto" && food.HasValue && food.Value < 0.80f);
+            string? note = mode == "rest" && hungry
+                ? $"rest refused: food is {food!.Value:P0}, eating first"
+                : null;
 
-            ToolResult rest;
+            string summary;
+            bool isError;
             if (wantsFood)
             {
                 var eatArgs = BuildArgumentsJson(("pawn_id", pawnId), ("action", "eat_food"));
-                rest = await ExecuteAtomicAsync("pawn.job.set", eatArgs, args, ct);
-                if (rest.IsError)
+                var eat = await ExecuteAtomicAsync("pawn.job.set", eatArgs, args, ct);
+                if (eat.IsError && mode == "auto" && !hungry)
                 {
+                    // Mildly hungry in auto mode: resting is an acceptable fallback, but the eat failure stays visible.
                     ct.ThrowIfCancellationRequested();
                     var restArgs = BuildArgumentsJson(("pawn_id", pawnId), ("action", "force_rest"));
-                    rest = await ExecuteAtomicAsync("pawn.job.set", restArgs, args, ct);
+                    var rest = await ExecuteAtomicAsync("pawn.job.set", restArgs, args, ct);
+                    summary = BuildStepSummary(("interruptJob", cancelJob), ("eat", eat), ("rechargeRest", rest));
+                    isError = rest.IsError;
+                }
+                else
+                {
+                    summary = BuildStepSummary(("interruptJob", cancelJob), ("eat", eat));
+                    isError = eat.IsError;
                 }
             }
             else
             {
                 var restArgs = BuildArgumentsJson(("pawn_id", pawnId), ("action", "force_rest"));
-                rest = await ExecuteAtomicAsync("pawn.job.set", restArgs, args, ct);
+                var rest = await ExecuteAtomicAsync("pawn.job.set", restArgs, args, ct);
+                summary = BuildStepSummary(("interruptJob", cancelJob), ("rechargeRest", rest));
+                isError = rest.IsError;
             }
 
             // No mood thought is injected: granting Catharsis on every LLM call was a free, repeatable mood buff.
-            var summary = BuildStepSummary(
-                ("interruptJob", cancelJob),
-                ("rechargeRest", rest));
-
             return Result<ToolResult, RimMindError>.Ok(new ToolResult
             {
                 ToolCallId = args.ToolCallId,
                 ToolName = Id,
-                Content = summary,
-                IsError = rest.IsError
+                Content = WithNote(summary, note),
+                IsError = isError
             });
         }
     }

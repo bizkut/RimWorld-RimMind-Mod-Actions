@@ -64,5 +64,32 @@ namespace RimMind.Actions.Actions
             Func<JObject?, ToolCallArgs, CancellationToken, Task<Result<ToolResult, RimMindError>>> body,
             CancellationToken ct)
             => ExecuteTemplateAsync(args, body, ct, requireMainThread: true);
+
+        /// <summary>Vanilla "Hungry" starts below 30% food: resting then only delays eating.</summary>
+        protected const float HungryFood = 0.30f;
+
+#if RIMMIND_ACTIONS_TESTS
+        /// <summary>Test hook returning the colonist's food level (0..1), or null when unknown.</summary>
+        internal static Func<int, float?>? TestFoodLevel;
+#endif
+
+        /// <summary>Food level (0..1) of the colonist, or null when unknown.</summary>
+        protected static float? FoodLevel(int pawnId)
+        {
+#if RIMMIND_ACTIONS_TESTS
+            return TestFoodLevel?.Invoke(pawnId);
+#else
+            return RimMind.Presentation.Api.RimMindPawnLookup.FindPawnByNumber(pawnId)?.needs?.food?.CurLevelPercentage;
+#endif
+        }
+
+        /// <summary>Adds a <c>note</c> field to a JSON step summary (tool results stay valid JSON).</summary>
+        protected static string WithNote(string summaryJson, string? note)
+        {
+            if (string.IsNullOrEmpty(note)) return summaryJson;
+            var root = JObject.Parse(summaryJson);
+            root["note"] = note;
+            return root.ToString(Newtonsoft.Json.Formatting.None);
+        }
     }
 }
