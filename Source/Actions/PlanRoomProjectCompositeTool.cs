@@ -48,8 +48,8 @@ namespace RimMind.Actions.Actions
         {
             Id = Id,
             Category = "action",
-            Description = "Autonomously plans and places a composite micro-room project (e.g. 5x5 shelter: 4 walls, 1 door, 1 bed, 1 torch) and chains a multi-step construction lease on the colony builder.",
-            ParametersSchema = "{\"type\":\"object\",\"properties\":{\"room_type\":{\"type\":\"string\",\"description\":\"Type of room to plan: 'Shelter' (emergency shelter, default), 'Bedroom', or 'Storage'.\"},\"size\":{\"type\":\"integer\",\"description\":\"Outer room square dimension in tiles (default: 5, range: 4-9).\"},\"stuff_def\":{\"type\":\"string\",\"description\":\"Wall building material (e.g. 'WoodLog', 'Steel'). If omitted, uses most available material.\"},\"pawn_id\":{\"type\":\"integer\",\"description\":\"Optional colonist pawn ID to assign as lead builder.\"},\"include_bed\":{\"type\":\"boolean\",\"description\":\"Whether to include a bed inside the room (default: true).\"}},\"required\":[]}"
+            Description = "Autonomously plans and places a composite room project (e.g. 5x5 shelter: walls, 1 door, 1 bed, 1 torch; or a large 'Storage' storeroom with an indoor stockpile) and chains a multi-step construction lease on the colony builder.",
+            ParametersSchema = "{\"type\":\"object\",\"properties\":{\"room_type\":{\"type\":\"string\",\"description\":\"Type of room to plan: 'Shelter' (emergency shelter, default), 'Bedroom', or 'Storage' (storeroom; its interior becomes a stockpile).\"},\"size\":{\"type\":\"integer\",\"description\":\"Outer room square dimension in tiles. Shelter/Bedroom: default 5, range 4-9. Storage: default 11, range 7-13.\"},\"stuff_def\":{\"type\":\"string\",\"description\":\"Wall building material (e.g. 'WoodLog', 'Steel'). If omitted, uses most available material.\"},\"pawn_id\":{\"type\":\"integer\",\"description\":\"Optional colonist pawn ID to assign as lead builder.\"},\"include_bed\":{\"type\":\"boolean\",\"description\":\"Whether to include a bed inside the room (default: true, false for Storage).\"}},\"required\":[]}"
         };
 
         public override IReadOnlyList<string> RequiredToolIds => Array.Empty<string>();
@@ -120,10 +120,12 @@ namespace RimMind.Actions.Actions
                     return Task.FromResult(Result<ToolResult, RimMindError>.Err(permCheck.Error));
                 }
 
-                // 3. Resolve Size, Materials, and Interior Defs
+                // 3. Resolve Size, Materials, and Interior Defs. Storerooms are large (default 11x11 = 81 storage cells
+                // inside, up to 13x13); other rooms 4-9.
+                bool storage = string.Equals(roomType, "Storage", StringComparison.OrdinalIgnoreCase);
                 TryGetArgument<int>(argsRoot, "size", out var size);
-                if (size <= 0) size = 5;
-                size = Math.Max(4, Math.Min(9, size));
+                if (size <= 0) size = storage ? 11 : 5;
+                size = storage ? Math.Max(7, Math.Min(13, size)) : Math.Max(4, Math.Min(9, size));
 
                 TryGetArgument<string>(argsRoot, "stuff_def", out var stuffDefName);
                 ThingDef? selectedStuff = ConstructionIntentChainer.ResolveStuffForBuilding(ThingDefOf.Wall, stuffDefName, map);
@@ -131,7 +133,7 @@ namespace RimMind.Actions.Actions
 
                 bool includeBed = TryGetArgument<bool>(argsRoot, "include_bed", out var parsedIncludeBed)
                     ? parsedIncludeBed
-                    : !string.Equals(roomType, "Storage", StringComparison.OrdinalIgnoreCase);
+                    : !storage;
                 ThingDef? bedStuff = includeBed
                     ? ConstructionIntentChainer.ResolveStuffForBuilding(ThingDefOf.Bed, selectedStuff?.defName, map)
                     : null;
@@ -225,10 +227,26 @@ namespace RimMind.Actions.Actions
                 }
 
                 // Interior Torch / Campfire
+                IntVec3 torchCell = new IntVec3(bestRect.maxX - 1, 0, bestRect.maxZ - 1);
                 if (torchDef != null)
                 {
-                    IntVec3 torchCell = new IntVec3(bestRect.maxX - 1, 0, bestRect.maxZ - 1);
                     TryPlace(torchDef, torchCell, Rot4.North, null);
+                }
+
+                // Storeroom: the whole interior (except the light) becomes a stockpile, so items move indoors as soon
+                // as the walls and roof are up.
+                int stockpileCells = 0;
+                if (storage && placedBlueprints.Count > 0)
+                {
+                    var zone = new Zone_Stockpile(StorageSettingsPreset.DefaultStockpile, map.zoneManager);
+                    map.zoneManager.RegisterZone(zone);
+                    foreach (var cell in bestRect.ContractedBy(1).Cells)
+                    {
+                        if (cell == torchCell || map.zoneManager.ZoneAt(cell) != null || cell.GetEdifice(map) != null) continue;
+                        zone.AddCell(cell);
+                    }
+                    stockpileCells = zone.Cells.Count;
+                    if (stockpileCells == 0) zone.Delete();
                 }
 
                 if (placedBlueprints.Count == 0)
@@ -258,6 +276,8 @@ namespace RimMind.Actions.Actions
                     "RimMind.Actions.Room.PlanSuccess",
                     "Successfully planned and placed {2} room blueprints ({3}x{3} walls/door/bed/light) centered at ({0}, {1}).",
                     bestRect.CenterCell.x, bestRect.CenterCell.z, placedBlueprints.Count, size);
+                if (stockpileCells > 0)
+                    planMsg += $" Indoor stockpile zone of {stockpileCells} cells created inside the storeroom.";
                 if (sessionChained)
                 {
                     planMsg += ActionPermissionGuard.TranslateOrFallback(
