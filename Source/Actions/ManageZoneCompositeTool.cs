@@ -123,7 +123,7 @@ namespace RimMind.Actions.Actions
                 if (height <= 0) height = 5;
                 height = Math.Max(2, Math.Min(15, height));
 
-                IntVec3 origin = (pawn != null && pawn.Position.InHorDistOf(map.Center, 28f)) ? pawn.Position : map.Center;
+                IntVec3 origin = RimMind.Actions.Spatial.MapSpatialSnapshotBuilder.ResolvePlacementOrigin(map, pawn);
 
                 // 3. Search for Best Rectangular Region (fallback from pawn position to map.Center)
                 CellRect bestRect = default;

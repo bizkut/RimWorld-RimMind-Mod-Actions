@@ -132,7 +132,7 @@ namespace RimMind.Actions.Actions
                     return Task.FromResult(Result<ToolResult, RimMindError>.Err(safetyCheck.Error));
                 }
 
-                IntVec3 anchorPos = (anchorPawn != null && anchorPawn.Position.InHorDistOf(map.Center, 28f)) ? anchorPawn.Position : map.Center;
+                IntVec3 anchorPos = RimMind.Actions.Spatial.MapSpatialSnapshotBuilder.ResolvePlacementOrigin(map, anchorPawn);
                 TryGetArgument<string>(argsRoot, "location_hint", out var locationHint);
                 locationHint = string.IsNullOrWhiteSpace(locationHint) ? "near_base" : locationHint.ToLowerInvariant().Trim();
 

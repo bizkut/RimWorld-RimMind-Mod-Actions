@@ -1,6 +1,7 @@
 #if !RIMMIND_ACTIONS_TESTS
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using RimWorld;
 using Verse;
 
@@ -209,6 +210,34 @@ namespace RimMind.Actions.Spatial
             if (acc.WorktableCount > 0) return "Workshop";
             if (acc.TableCount > 0) return "Dining";
             return "Indoor";
+        }
+
+        /// <summary>
+        /// Search origin for placing zones, rooms and blueprints: the existing base (colonist buildings, then
+        /// stockpiles), else the acting colonist, else the colonist nearest the colonists' centroid, else the map
+        /// center. Previously tools used the colonist only within 28 cells of the map center and otherwise the map
+        /// center, so every placement failed when colonists started away from a fogged or rocky center.
+        /// </summary>
+        internal static IntVec3 ResolvePlacementOrigin(Map map, Pawn? actor)
+        {
+            DetermineColonyAnchor(map, map.Center.x, map.Center.z, out int baseX, out int baseZ, out bool hasBase);
+            if (hasBase)
+                return new IntVec3(baseX, 0, baseZ);
+
+            if (actor != null && actor.Spawned && actor.Map == map)
+                return actor.Position;
+
+            var colonists = map.mapPawns?.FreeColonistsSpawned;
+            if (colonists != null && colonists.Count > 0)
+            {
+                int cx = (int)colonists.Average(p => p.Position.x);
+                int cz = (int)colonists.Average(p => p.Position.z);
+                var centroid = new IntVec3(cx, 0, cz);
+                // A colonist's own cell is discovered and standable; the raw centroid may not be.
+                return colonists.OrderBy(p => p.Position.DistanceToSquared(centroid)).First().Position;
+            }
+
+            return map.Center;
         }
 
         private static void DetermineColonyAnchor(

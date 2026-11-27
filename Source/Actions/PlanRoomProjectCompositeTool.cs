@@ -158,8 +158,8 @@ namespace RimMind.Actions.Actions
                     return Task.FromResult(Result<ToolResult, RimMindError>.Err(safetyCheck.Error));
                 }
 
-                // 5. Search for Clear Square Region (fallback from builder position to map.Center)
-                IntVec3 origin = (builderPawn != null && builderPawn.Position.InHorDistOf(map.Center, 28f)) ? builderPawn.Position : map.Center;
+                // 5. Search for Clear Square Region (base → builder → colonists; fallback to map.Center)
+                IntVec3 origin = RimMind.Actions.Spatial.MapSpatialSnapshotBuilder.ResolvePlacementOrigin(map, builderPawn);
                 CellRect bestRect = default;
                 bool foundValidSpot = TryFindClearRoomRect(map, origin, size, selectedStuff, out bestRect);
                 if (!foundValidSpot && origin != map.Center)
