@@ -11,6 +11,7 @@ using RimMind.Domain.ValueObjects;
 #if !RIMMIND_ACTIONS_TESTS
 using RimMind.Presentation.Api;
 using RimWorld;
+using Verse.AI;
 #endif
 using Verse;
 
@@ -161,10 +162,11 @@ namespace RimMind.Actions.Actions
                 // 5. Search for Clear Square Region (base → builder → colonists; fallback to map.Center)
                 IntVec3 origin = RimMind.Actions.Spatial.MapSpatialSnapshotBuilder.ResolvePlacementOrigin(map, builderPawn);
                 CellRect bestRect = default;
-                bool foundValidSpot = TryFindClearRoomRect(map, origin, size, selectedStuff, out bestRect);
+                IntVec3 doorCell = IntVec3.Invalid;
+                bool foundValidSpot = TryFindClearRoomRect(map, origin, size, selectedStuff, out bestRect, out doorCell);
                 if (!foundValidSpot && origin != map.Center)
                 {
-                    foundValidSpot = TryFindClearRoomRect(map, map.Center, size, selectedStuff, out bestRect);
+                    foundValidSpot = TryFindClearRoomRect(map, map.Center, size, selectedStuff, out bestRect, out doorCell);
                 }
 
                 if (!foundValidSpot)
@@ -179,7 +181,6 @@ namespace RimMind.Actions.Actions
 
                 // 6. Place Blueprints (guarded by CanPlaceBlueprintAt + try/catch)
                 var placedBlueprints = new List<Blueprint>();
-                IntVec3 doorCell = new IntVec3(bestRect.minX + size / 2, 0, bestRect.minZ);
 
                 void TryPlace(ThingDef def, IntVec3 cell, Rot4 rot, ThingDef? stuff)
                 {
@@ -269,13 +270,22 @@ namespace RimMind.Actions.Actions
         }
 
 #if !RIMMIND_ACTIONS_TESTS
-        private static bool TryFindClearRoomRect(Map map, IntVec3 origin, int size, ThingDef? selectedStuff, out CellRect bestRect)
+        /// <summary>
+        /// First clear square around <paramref name="origin"/> that keeps a free, walkable one-cell ring (no walls,
+        /// blueprints or impassable things), so rooms never share walls and no door can open into another building;
+        /// the door goes on the side facing the origin whose outside cell is reachable from it.
+        /// </summary>
+        private static bool TryFindClearRoomRect(Map map, IntVec3 origin, int size, ThingDef? selectedStuff,
+            out CellRect bestRect, out IntVec3 doorCell)
         {
             bestRect = default;
+            doorCell = IntVec3.Invalid;
+            var mapRect = new CellRect(0, 0, map.Size.x, map.Size.z);
             foreach (var offset in GenRadial.RadialCellsAround(origin, 30f, true))
             {
                 var testRect = new CellRect(offset.x, offset.z, size, size);
-                if (!testRect.FullyContainedWithin(new CellRect(0, 0, map.Size.x, map.Size.z))) continue;
+                var ring = testRect.ExpandedBy(1);
+                if (!ring.FullyContainedWithin(mapRect)) continue;
 
                 bool valid = true;
                 foreach (var cell in testRect)
@@ -307,11 +317,55 @@ namespace RimMind.Actions.Actions
 
                 if (valid)
                 {
+                    foreach (var cell in ring.EdgeCells)
+                    {
+                        if (cell.Fogged(map) || !cell.Walkable(map) || (cell.GetTerrain(map)?.IsWater ?? false)
+                            || map.thingGrid.ThingsListAt(cell).Any(t => t is Blueprint || t is Frame
+                                || t.def.passability == Traversability.Impassable))
+                        {
+                            valid = false;
+                            break;
+                        }
+                    }
+                }
+
+                if (valid && TryChooseDoor(map, testRect, origin, out doorCell))
+                {
                     bestRect = testRect;
                     return true;
                 }
             }
             return false;
+        }
+
+        /// <summary>Door in the middle of the side facing <paramref name="origin"/>, whose outside cell is walkable and
+        /// reachable from the origin (when the origin itself is walkable).</summary>
+        private static bool TryChooseDoor(Map map, CellRect rect, IntVec3 origin, out IntVec3 door)
+        {
+            door = IntVec3.Invalid;
+            var sides = new[]
+            {
+                (Cell: new IntVec3(rect.minX + rect.Width / 2, 0, rect.minZ), Out: IntVec3.South),
+                (Cell: new IntVec3(rect.minX + rect.Width / 2, 0, rect.maxZ), Out: IntVec3.North),
+                (Cell: new IntVec3(rect.minX, 0, rect.minZ + rect.Height / 2), Out: IntVec3.West),
+                (Cell: new IntVec3(rect.maxX, 0, rect.minZ + rect.Height / 2), Out: IntVec3.East),
+            };
+            bool checkReach = origin.InBounds(map) && origin.Walkable(map);
+            float best = float.MaxValue;
+            foreach (var side in sides)
+            {
+                var outside = side.Cell + side.Out;
+                if (!outside.InBounds(map) || !outside.Walkable(map)) continue;
+                if (checkReach && !map.reachability.CanReach(origin, outside, PathEndMode.OnCell, TraverseParms.For(TraverseMode.PassDoors)))
+                    continue;
+                float distance = outside.DistanceToSquared(origin);
+                if (distance < best)
+                {
+                    best = distance;
+                    door = side.Cell;
+                }
+            }
+            return door.IsValid;
         }
 #endif
     }
